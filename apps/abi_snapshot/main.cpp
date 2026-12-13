@@ -2729,7 +2729,8 @@ bool WriteFile(const char* path, const std::string_view contents) {
 }
 
 bool ReadFile(const char* path, std::string& contents) {
-    std::ifstream stream(path, std::ios::binary);
+    // Git checkouts can use CRLF; compare the JSON text with the LF snapshot.
+    std::ifstream stream(path);
     if (!stream) return false;
     contents.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
     return stream.good() || stream.eof();

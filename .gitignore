@@ -13,3 +13,4 @@ snapshot-*.json
 /.dsh-inbox/
 __pycache__/
 *.pyc
+/.temp/

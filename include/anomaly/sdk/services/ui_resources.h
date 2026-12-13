@@ -1,3 +1,4 @@
+/* AUTO-GENERATED from ABCFramework/sdk/templates/services/ui_resources.h.in - DO NOT EDIT DIRECTLY */
 #pragma once
 
 #include "anomaly/sdk/base.h"
@@ -8,8 +9,10 @@
 #define ANOMALY_FONT_SERVICE_V1_VERSION 1u
 #define ANOMALY_TEXTURE_SERVICE_V1_ID "anomaly.texture"
 #define ANOMALY_TEXTURE_SERVICE_V1_VERSION 1u
+#if 1
 #define ANOMALY_GPU_TEXTURE_SERVICE_V1_ID "anomaly.texture.gpu"
 #define ANOMALY_GPU_TEXTURE_SERVICE_V1_VERSION 1u
+#endif
 #define ANOMALY_INPUT_SERVICE_V1_ID "anomaly.input"
 #define ANOMALY_INPUT_SERVICE_V1_VERSION 1u
 
@@ -164,8 +167,10 @@ typedef enum AnomalyHotkeyFlagsV1 {
     ANOMALY_HOTKEY_V1_ALLOW_EXTRA_MODIFIERS = 1u << 0u,
     ANOMALY_HOTKEY_V1_ALLOW_WHILE_UI_CAPTURED = 1u << 1u,
     ANOMALY_HOTKEY_V1_ONLY_WHILE_UI_CAPTURED = 1u << 2u,
+#if 1
     // While the host UI is open, reserve matching key messages instead of forwarding them to the game.
     ANOMALY_HOTKEY_V1_CONSUME_GAME_INPUT = 1u << 3u
+#endif
 } AnomalyHotkeyFlagsV1;
 
 typedef void (ANOMALY_CALL *AnomalyHotkeyCallbackV1)(
@@ -227,6 +232,7 @@ typedef struct AnomalyTextureServiceV1 {
         float height, uint32_t tint_rgba);
 } AnomalyTextureServiceV1;
 
+#if 1
 // Imports a shader-readable D3D12 texture on the current graphics
 // adapter. No pixels cross the CPU and no GPU completion wait is performed.
 // The producer must order writes before sampling on the host graphics queue,
@@ -256,6 +262,8 @@ typedef enum AnomalyGpuTextureFlagsV1 {
     // Producer leaves this texture readable by both pixel and compute shaders.
     ANOMALY_GPU_TEXTURE_V1_ALL_SHADER_STAGES = 1u << 1u
 } AnomalyGpuTextureFlagsV1;
+
+#endif
 
 typedef struct AnomalyInputServiceV1 {
     uint32_t struct_size;

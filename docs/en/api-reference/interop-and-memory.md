@@ -125,7 +125,7 @@ AnomalyStatusV1 (ANOMALY_CALL *resolve_batch)(
 
 ## `anomaly.interop.hook`
 
-- **ID**: `"anomaly.interop.hook"` · **Version** 1 · **capability** `interop-hook`
+- **ID**: `"anomaly.interop.hook"` · **Version** 1 / 2 · **capability** `interop-hook`
 
 A single plugin generation can create multiple function hooks on different functions.
 
@@ -168,6 +168,22 @@ typedef struct AnomalyHookServiceV1 {
 > starts, stops, and reclaims its own hooks and does not use a global switch.
 
 ---
+
+### Version 2: shared chains and explicit enablement
+
+Querying version 2 returns `AnomalyHookServiceV2`; its V1 prefix and existing V1 layouts remain compatible.
+`create_v2` starts disabled and publishes `AnomalyHookInfoV2` before the plugin calls `enable`; `disable` is idempotent.
+Host and plugin hooks share one physical anchor per target, ordered by descending priority and then registration order.
+`original` is a stable callable entry to the next node after another owner is disabled or released out of order.
+Plugin priorities are limited to `[-1000, 1000]`; releasing the current hook from its detour returns `CONFLICT`.
+
+V2 supports functions, exports, IAT entries, function pointer slots, object shadow vtables, and signature targets.
+Signature hooks additionally require `interop-signature` and can be created only from Lifecycle / Worker callbacks.
+`read_original_bytes` overlays saved prologues; signature scans and SDK `ProfileSnapshot` use the same pristine view.
+
+C++20 plugins can include `<anomaly/sdk/hook.hpp>` and use `HookProvider`, `Hook<Signature>`, and
+`EnterCallback()` for ownership and leases. Initialize plugin state before calling `Enable()`.
+Stop closes callback sources and drains active calls. A generation stays quarantined until threads leave its image.
 
 ## `anomaly.interop.patch`
 
