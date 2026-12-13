@@ -845,10 +845,25 @@ struct AutoTeleportState {
     std::atomic_uint32_t delay_ms{500};
     std::atomic_uint32_t offset_cm{500};
     std::atomic_uint32_t start_index{1};
+    // Set by the draw thread, consumed by the update thread: the state machine's
+    // non-atomic fields (stage / wait_elapsed / target_id) must only be reset
+    // where they are already used.
+    std::atomic_bool start_pending{false};
+    std::atomic_bool stop_pending{false};
     Stage stage{Stage::FindTarget};
     double wait_elapsed{};
     double target_position[3]{};
     std::string target_id;
+};
+
+// What the oracle auto-teleport loop shows in the plugin window. Written by the
+// update thread under oracle Context::mutex, copied by the draw thread.
+struct AutoTeleportDisplay {
+    bool running{};
+    bool finished{};
+    std::string target;
+    std::size_t visited{};
+    std::size_t total{};
 };
 
 // A step that failed is not retried until its gate opens again. Each of
@@ -885,6 +900,11 @@ struct Context {
     std::vector<OracleStoneRecord> records;
     PendingTeleport pending{};
     AutoTeleportState auto_teleport{};
+    // The collected state cannot be read (see OracleRefreshStates), so a stone
+    // counts as done once the loop has teleported onto it this run; the set is
+    // cleared when a run starts. Guarded by mutex together with records.
+    std::unordered_set<std::string> auto_visited;
+    AutoTeleportDisplay auto_display;
     bool scan_attempted{};
     bool scan_ready{};
     std::uint64_t update_sequence{};
@@ -1238,6 +1258,23 @@ void OracleExecuteTeleport(Context& context) {
 }
 
 void OracleRunAutoTeleport(Context& context, const double delta_seconds) {
+    if (context.auto_teleport.stop_pending.exchange(false, std::memory_order_acq_rel)) {
+        context.auto_teleport.enabled.store(false, std::memory_order_release);
+        std::scoped_lock lock(context.mutex);
+        context.auto_display.running = false;
+    }
+    if (context.auto_teleport.start_pending.exchange(false, std::memory_order_acq_rel)) {
+        {
+            std::scoped_lock lock(context.mutex);
+            context.auto_visited.clear();
+            context.auto_display = AutoTeleportDisplay{};
+            context.auto_display.total = context.records.size();
+        }
+        context.auto_teleport.wait_elapsed = 0.0;
+        context.auto_teleport.target_id.clear();
+        context.auto_teleport.stage = AutoTeleportState::Stage::FindTarget;
+        context.auto_teleport.enabled.store(true, std::memory_order_release);
+    }
     if (!context.auto_teleport.enabled.load(std::memory_order_acquire)) return;
     switch (context.auto_teleport.stage) {
     case AutoTeleportState::Stage::FindTarget: {
@@ -1249,23 +1286,35 @@ void OracleRunAutoTeleport(Context& context, const double delta_seconds) {
         bool found = false;
         {
             std::scoped_lock lock(context.mutex);
+            // The collected state cannot be read (see OracleRefreshStates), so every
+            // stone this run has not visited yet is a target and the loop walks the
+            // whole catalogue once. A stone that a future read-only state source
+            // marks Collected is skipped here so this stays forward compatible.
             const std::uint32_t start_index =
                 context.auto_teleport.start_index.load(std::memory_order_acquire);
             std::uint32_t skipped = 0;
             for (const auto& record : context.records) {
-                if (record.state == OracleStoneAvailable) {
-                    if (skipped + 1 < start_index) {
-                        ++skipped;
-                        continue;
-                    }
-                    for (std::size_t axis = 0; axis != 3; ++axis) {
-                        target_position[axis] = record.world_position[axis];
-                    }
-                    context.auto_teleport.target_id = record.oracle_stone_id;
-                    found = true;
-                    break;
+                if (record.state == OracleStoneCollected) continue;
+                if (context.auto_visited.find(record.oracle_stone_id) !=
+                    context.auto_visited.end()) {
+                    continue;
                 }
+                if (skipped + 1 < start_index) {
+                    ++skipped;
+                    continue;
+                }
+                for (std::size_t axis = 0; axis != 3; ++axis) {
+                    target_position[axis] = record.world_position[axis];
+                }
+                context.auto_teleport.target_id = record.oracle_stone_id;
+                found = true;
+                break;
             }
+            context.auto_display.total = context.records.size();
+            context.auto_display.visited = context.auto_visited.size();
+            context.auto_display.target = context.auto_teleport.target_id;
+            context.auto_display.running = found;
+            if (!found) context.auto_display.finished = true;
         }
         if (!found) {
             context.auto_teleport.enabled.store(false, std::memory_order_release);
@@ -1304,6 +1353,19 @@ void OracleRunAutoTeleport(Context& context, const double delta_seconds) {
         const double delay = static_cast<double>(
             context.auto_teleport.delay_ms.load(std::memory_order_acquire)) / 1000.0;
         if (context.auto_teleport.wait_elapsed < delay) return;
+        // The player has now stood on the stone for a whole delay window. There is
+        // no confirmation source to wait for, so the stone counts as visited and
+        // the run moves on to the next one.
+        {
+            std::scoped_lock lock(context.mutex);
+            if (!context.auto_teleport.target_id.empty()) {
+                context.auto_visited.insert(context.auto_teleport.target_id);
+            }
+            context.auto_teleport.target_id.clear();
+            context.auto_display.target.clear();
+            context.auto_display.visited = context.auto_visited.size();
+        }
+        context.auto_teleport.wait_elapsed = 0.0;
         context.auto_teleport.stage = AutoTeleportState::Stage::FindTarget;
         break;
     }
@@ -2534,6 +2596,12 @@ void Begin(Context& context) {
 void Stop(Context& context) {
     std::lock_guard<std::mutex> lock(context.mutex);
     context.running = false;
+    if (context.oracle != nullptr) {
+        // The oracle state machine's non-atomic fields stay untouched here; the
+        // loop halts on the next update and a restart resets them.
+        context.oracle->auto_teleport.enabled.store(false,
+                                                    std::memory_order_release);
+    }
     context.stop_movement_pending.store(true, std::memory_order_release);
     context.status = context.localizer.Text("status.stopped", "Stopped");
 }
@@ -5248,13 +5316,60 @@ void ANOMALY_CALL Draw(void* plugin_context, const AnomalyUiServiceV1* supplied_
             context.food_empty_region_run.store(empty_run, std::memory_order_relaxed);
         }
     }
-    // Oracle stones are teleport points only: the collected state cannot be
-    // read on the 9/26+ builds (see OracleRefreshStates), so there is no auto
-    // collect for them. Start Index / Start / Stop only drive the other types.
-    // The auto teleport code and the state fields are kept for when a
-    // read-only state source is found.
+    // Oracle stones have no readable collected state (see OracleRefreshStates),
+    // so the auto loop walks the whole catalogue once per run: teleport near the
+    // stone, then onto it, wait one delay window, next stone. Confirmation is
+    // not possible; the window shows the visited count instead.
     const bool oracle_type = type_choice == 10 && context.oracle != nullptr;
-    if (!oracle_type) {
+    if (oracle_type) {
+        auto& oracle = *context.oracle;
+        const std::string oracle_start_index_label =
+            context.localizer.Text("label.start_index", "Start Index");
+        std::uint32_t oracle_start_index =
+            oracle.auto_teleport.start_index.load(std::memory_order_relaxed);
+        if (ui->input_uint32(ui->user,
+                             anomaly::sdk::StringView(oracle_start_index_label),
+                             &oracle_start_index, 1, 1)) {
+            if (oracle_start_index < 1) oracle_start_index = 1;
+            oracle.auto_teleport.start_index.store(oracle_start_index,
+                                                   std::memory_order_relaxed);
+        }
+        const std::string oracle_delay_label =
+            context.localizer.Text("label.oracle_delay", "Teleport delay (ms)");
+        std::uint32_t oracle_delay_ms =
+            oracle.auto_teleport.delay_ms.load(std::memory_order_relaxed);
+        if (ui->input_uint32(ui->user,
+                             anomaly::sdk::StringView(oracle_delay_label),
+                             &oracle_delay_ms, 100, 100)) {
+            if (oracle_delay_ms < 100) oracle_delay_ms = 100;
+            oracle.auto_teleport.delay_ms.store(oracle_delay_ms,
+                                                std::memory_order_relaxed);
+        }
+        const std::string oracle_offset_label =
+            context.localizer.Text("label.oracle_offset", "Landing offset (cm)");
+        std::uint32_t oracle_offset_cm =
+            oracle.auto_teleport.offset_cm.load(std::memory_order_relaxed);
+        if (ui->input_uint32(ui->user,
+                             anomaly::sdk::StringView(oracle_offset_label),
+                             &oracle_offset_cm, 50, 50)) {
+            oracle.auto_teleport.offset_cm.store(oracle_offset_cm,
+                                                 std::memory_order_relaxed);
+        }
+        const std::string oracle_start_label =
+            context.localizer.Text("action.start", "Start Auto Pickup");
+        if (ui->button(ui->user, anomaly::sdk::StringView(oracle_start_label),
+                       0.0F, 0.0F) != 0) {
+            oracle.auto_teleport.start_pending.store(true,
+                                                     std::memory_order_release);
+        }
+        const std::string oracle_stop_label =
+            context.localizer.Text("action.stop", "Stop");
+        if (ui->button(ui->user, anomaly::sdk::StringView(oracle_stop_label),
+                       0.0F, 0.0F) != 0) {
+            oracle.auto_teleport.stop_pending.store(true,
+                                                    std::memory_order_release);
+        }
+    } else {
         const std::string start_index_label =
             context.localizer.Text("label.start_index", "Start Index");
         ui->input_uint32(ui->user, anomaly::sdk::StringView(start_index_label),
@@ -5272,16 +5387,37 @@ void ANOMALY_CALL Draw(void* plugin_context, const AnomalyUiServiceV1* supplied_
     ui->separator(ui->user);
     if (oracle_type) {
         std::size_t oracle_total{};
+        oracle_stone_impl::AutoTeleportDisplay oracle_display;
         {
             std::scoped_lock lock(context.oracle->mutex);
             oracle_total = context.oracle->records.size();
+            oracle_display = context.oracle->auto_display;
         }
         const std::string total_str = std::to_string(oracle_total);
         const std::array total_args{std::string_view(total_str)};
         ui->text(ui->user, anomaly::sdk::StringView(context.localizer.Format(
             "oracle.teleport_points",
-            "Oracle stone teleport points: {0} in total (manual teleport only)",
+            "Oracle stones: {0} in total (auto teleport pickup)",
             total_args)));
+        if (oracle_display.running) {
+            const std::string visited_str =
+                std::to_string(oracle_display.visited);
+            const std::string target_str = oracle_display.target;
+            const std::array running_args{std::string_view(target_str),
+                                          std::string_view(visited_str),
+                                          std::string_view(total_str)};
+            ui->text(ui->user, anomaly::sdk::StringView(context.localizer.Format(
+                "oracle.auto_running",
+                "Auto picking [{0}] ({1}/{2})", running_args)));
+        } else if (oracle_display.finished) {
+            const std::string visited_str =
+                std::to_string(oracle_display.visited);
+            const std::array finished_args{std::string_view(visited_str)};
+            ui->text(ui->user, anomaly::sdk::StringView(context.localizer.Format(
+                "oracle.auto_finished",
+                "Finished: teleported onto {0} stones this run",
+                finished_args)));
+        }
     } else {
         std::string status;
         std::size_t total{};
@@ -5372,6 +5508,6 @@ ANOMALY_SDK_EXPORT AnomalyStatusV1 ANOMALY_CALL AnomalyPluginEntryV1(
         anomaly::sdk::StringView("ccyellowstar.box-auto"),
         anomaly::sdk::StringView("Resource Auto Pickup"),
         anomaly::sdk::StringView("CCYellowStar"),
-        anomaly::sdk::StringView("0.1.15"), Load, Start, Stop, Unload, Update, Draw};
+        anomaly::sdk::StringView("0.1.17"), Load, Start, Stop, Unload, Update, Draw};
     return anomaly::sdk::Ok();
 }

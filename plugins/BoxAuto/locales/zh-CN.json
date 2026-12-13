@@ -16,7 +16,7 @@
     "type.prison": "监狱资源点",
     "type.wallet": "钱包",
     "type.oracle": "乌鸦石头",
-    "oracle.teleport_points": "乌鸦石头传送点 共 {0} 个（只能手动传送）",
+    "oracle.teleport_points": "乌鸦石头 共 {0} 个（自动传送拾取）",
     "type.shop_steal": "商店偷取",
     "label.current_type": "当前类型：{0}",
     "label.current_mode": "当前模式：{0}",
@@ -141,6 +141,10 @@
     "status.key_picked": "已拾取钥匙 {0}",
     "status.key_verifying": "正在确认钥匙 {0}",
     "status.key_reattempt": "钥匙仍在，重新接近 {0}",
-    "status.key_remained_skip": "钥匙仍在，跳过 {0}"
+    "status.key_remained_skip": "钥匙仍在，跳过 {0}",
+    "oracle.auto_running": "自动拾取中 [{0}]（{1}/{2}）",
+    "oracle.auto_finished": "完成：本轮已传送 {0} 个乌鸦石头",
+    "label.oracle_delay": "传送间隔(毫秒)",
+    "label.oracle_offset": "落点偏移(厘米)"
   }
 }
